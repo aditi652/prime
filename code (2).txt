@@ -1,0 +1,126 @@
+from fastapi import FastAPI
+from pydantic import BaseModel
+from typing import List
+from sqlalchemy import create_engine, Column, Integer, String, Boolean
+from sqlalchemy.orm import sessionmaker, declarative_base
+
+# -------------------- DATABASE SETUP --------------------
+DATABASE_URL = "sqlite:///./community.db"
+
+engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+SessionLocal = sessionmaker(bind=engine)
+Base = declarative_base()
+
+# -------------------- MODELS --------------------
+class Issue(Base):
+    __tablename__ = "issues"
+    id = Column(Integer, primary_key=True, index=True)
+    category = Column(String)
+    location = Column(String)
+    severity = Column(Integer)
+    people_affected = Column(Integer)
+    urgency = Column(Integer)
+
+class Volunteer(Base):
+    __tablename__ = "volunteers"
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String)
+    location = Column(String)
+    skill = Column(String)
+    available = Column(Boolean)
+
+Base.metadata.create_all(bind=engine)
+
+# -------------------- APP --------------------
+app = FastAPI()
+
+# -------------------- SCHEMAS --------------------
+class IssueCreate(BaseModel):
+    category: str
+    location: str
+    severity: int
+    people_affected: int
+    urgency: int
+
+class VolunteerCreate(BaseModel):
+    name: str
+    location: str
+    skill: str
+    available: bool
+
+# -------------------- PRIORITY FUNCTION --------------------
+def calculate_priority(issue):
+    return (issue.severity * 3) + (issue.people_affected * 2) + (issue.urgency * 5)
+
+# -------------------- API ENDPOINTS --------------------
+
+# Add Issue
+@app.post("/add_issue/")
+def add_issue(issue: IssueCreate):
+    db = SessionLocal()
+    db_issue = Issue(**issue.dict())
+    db.add(db_issue)
+    db.commit()
+    db.refresh(db_issue)
+    return {"message": "Issue added", "issue_id": db_issue.id}
+
+# Add Volunteer
+@app.post("/add_volunteer/")
+def add_volunteer(volunteer: VolunteerCreate):
+    db = SessionLocal()
+    db_vol = Volunteer(**volunteer.dict())
+    db.add(db_vol)
+    db.commit()
+    db.refresh(db_vol)
+    return {"message": "Volunteer added", "volunteer_id": db_vol.id}
+
+# Get Prioritized Issues
+@app.get("/issues/")
+def get_issues():
+    db = SessionLocal()
+    issues = db.query(Issue).all()
+    
+    sorted_issues = sorted(
+        issues,
+        key=lambda x: calculate_priority(x),
+        reverse=True
+    )
+
+    return [
+        {
+            "id": i.id,
+            "category": i.category,
+            "location": i.location,
+            "priority_score": calculate_priority(i)
+        }
+        for i in sorted_issues
+    ]
+
+# Match Volunteers to Issue
+@app.get("/match/{issue_id}")
+def match_volunteers(issue_id: int):
+    db = SessionLocal()
+    issue = db.query(Issue).filter(Issue.id == issue_id).first()
+
+    if not issue:
+        return {"error": "Issue not found"}
+
+    volunteers = db.query(Volunteer).filter(
+        Volunteer.location == issue.location,
+        Volunteer.available == True
+    ).all()
+
+    matched = []
+
+    for v in volunteers:
+        if issue.category.lower() in v.skill.lower():
+            matched.append({
+                "name": v.name,
+                "skill": v.skill
+            })
+
+    return {
+        "issue": issue.category,
+        "location": issue.location,
+        "matched_volunteers": matched
+    }
